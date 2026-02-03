@@ -5,9 +5,6 @@
       "rev": "1801b0541f4fda118a10798fd3486bb7051c5dd6"
     }
   },
-  "lib/lz-address-book": {
-    "rev": "828a5b512c25d54a175028aa84ee292817e97c58"
-  },
   "lib/openzeppelin-contracts": {
     "tag": {
       "name": "v5.5.0",

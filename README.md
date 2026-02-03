@@ -2,15 +2,6 @@
 
 A production-ready ERC20 token implementation following current best practices for Ethereum mainnet and multi-chain deployments.
 
-## Architecture Overview
-
-This framework provides two contract variants:
-
-| Contract | Use Case | Cross-Chain |
-|----------|----------|-------------|
-| `ModernUtilityOFT.sol` | Native omnichain token | ✅ LayerZero OFT |
-| `ModernUtilityToken.sol` | Single-chain or adapter-based | Via OFTAdapter |
-
 ## Implemented Standards
 
 ### Tier 1: Essential (Non-Negotiable)
@@ -29,11 +20,6 @@ token.permit(owner, spender, amount, deadline, v, r, s);
 - Standard ERC20 interface works with Account Abstraction
 - Paymasters can sponsor gas in your token
 - No additional implementation needed—it just works
-
-#### LayerZero OFT (Cross-Chain)
-- Native burn/mint across 70+ chains
-- No wrapped tokens, unified liquidity
-- Proven by USDT0 ($63B volume in one year)
 
 ### Tier 2: Recommended
 
@@ -87,11 +73,9 @@ token.transferWithAuthorization(
 ```bash
 # Install dependencies
 forge install OpenZeppelin/openzeppelin-contracts
-forge install LayerZero-Labs/lz-address-book  # For OFT version
 
 # Add remappings (foundry.toml or remappings.txt)
 @openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/
-@layerzerolabs/oft-evm/=lib/lz-address-book/lib/devtools/packages/oft-evm/
 ```
 
 ### Single-Chain Deployment
@@ -103,40 +87,6 @@ ModernUtilityToken token = new ModernUtilityToken(
     "MPT",                  // symbol
     msg.sender,             // owner
     1_000_000 * 10**18      // initial supply
-);
-```
-
-### Omnichain Deployment (OFT)
-
-```solidity
-// Deploy ModernUtilityOFT.sol on each chain
-// Endpoint addresses: https://docs.layerzero.network/v2/developers/evm/technical-reference/deployed-contracts
-
-ModernUtilityOFT token = new ModernUtilityOFT(
-    "My Protocol Token",
-    "MPT",
-    0x1a44076050125825900e736c501f859c50fE728c,  // LZ Endpoint (Ethereum)
-    msg.sender,
-    1_000_000 * 10**18  // Initial supply (typically only on "home" chain)
-);
-```
-
-#### Wire OFT Pathways
-
-After deployment on multiple chains:
-
-```bash
-# Using LayerZero CLI (recommended)
-npx hardhat lz:oapp:wire --oapp-config layerzero.config.ts
-```
-
-Or manually call `setPeer()` on each contract:
-
-```solidity
-// On Ethereum, set peer for Arbitrum
-token.setPeer(
-    30110,  // Arbitrum EID
-    bytes32(uint256(uint160(arbitrumTokenAddress)))
 );
 ```
 
@@ -176,28 +126,6 @@ await token.transferWithAuthorization(
 );
 ```
 
-### Cross-Chain Transfer (OFT)
-
-```javascript
-// Quote the fee
-const sendParam = {
-    dstEid: 30110,  // Arbitrum
-    to: ethers.utils.hexZeroPad(recipient, 32),
-    amountLD: parseEther("100"),
-    minAmountLD: parseEther("99"),  // 1% slippage
-    extraOptions: "0x",
-    composeMsg: "0x",
-    oftCmd: "0x"
-};
-
-const [nativeFee] = await token.quoteSend(sendParam, false);
-
-// Send tokens cross-chain
-await token.send(sendParam, { nativeFee, lzTokenFee: 0 }, refundAddress, {
-    value: nativeFee
-});
-```
-
 ### Compliance Operations
 
 ```solidity
@@ -226,8 +154,6 @@ token.batchFreezeAccounts(accounts);
 ### Auditing Checklist
 - [ ] Role assignments at deployment
 - [ ] Initial supply distribution
-- [ ] OFT peer configuration (cross-chain)
-- [ ] DVN/Executor settings (cross-chain security)
 - [ ] Emergency pause procedures
 
 ## What's NOT Included (By Design)
@@ -242,7 +168,6 @@ token.batchFreezeAccounts(accounts);
 ## Gas Optimization Notes
 
 - Batch compliance operations save ~30% gas
-- OFT uses shared decimals (6) to minimize cross-chain data
 - Frozen check is O(1) mapping lookup
 - ERC-3009 nonces are non-sequential (no storage read for nonce check)
 
@@ -253,7 +178,6 @@ MIT
 ## References
 
 - [OpenZeppelin Contracts 5.x](https://docs.openzeppelin.com/contracts/5.x/)
-- [LayerZero V2 OFT](https://docs.layerzero.network/v2/developers/evm/oft/quickstart)
 - [ERC-2612 Permit](https://eips.ethereum.org/EIPS/eip-2612)
 - [ERC-3009 Transfer With Authorization](https://eips.ethereum.org/EIPS/eip-3009)
 - [ERC-1363 Payable Token](https://eips.ethereum.org/EIPS/eip-1363)
