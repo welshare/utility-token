@@ -1,53 +1,52 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.22;
+pragma solidity ^0.8.24;
 
-import { OFT } from "@layerzerolabs/oft-evm/contracts/OFT.sol";
-import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import { ERC20Permit } from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
+import { ERC20Pausable } from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
+import { ERC20Burnable } from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
 import { AccessControl } from "@openzeppelin/contracts/access/AccessControl.sol";
-import { Pausable } from "@openzeppelin/contracts/utils/Pausable.sol";
 import { EIP712 } from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import { Nonces } from "@openzeppelin/contracts/utils/Nonces.sol";
 import { IERC165 } from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import { IERC1363 } from "@openzeppelin/contracts/interfaces/IERC1363.sol";
 import { IERC1363Receiver } from "@openzeppelin/contracts/interfaces/IERC1363Receiver.sol";
 import { IERC1363Spender } from "@openzeppelin/contracts/interfaces/IERC1363Spender.sol";
-import { IERC20Permit } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 
 /**
- * @title ModernUtilityOFT
+ * @title ModernUtilityToken
  * @author Your Protocol Team
- * @notice A modern, compliance-ready utility token with native cross-chain capabilities
- * @dev Implements:
- *      - LayerZero OFT (Omnichain Fungible Token) for native cross-chain transfers
+ * @notice A modern, compliance-ready utility token (single-chain version)
+ * @dev This is the standalone version without LayerZero OFT integration.
+ *      Use this if you don't need native cross-chain transfers, or plan to
+ *      wrap this token with an OFTAdapter later.
+ * 
+ * Implements:
  *      - ERC-2612 Permit (gasless approvals via EIP-712 signatures)
  *      - ERC-1363 Payable Token (transferAndCall / approveAndCall)
  *      - ERC-3009 Transfer With Authorization (institutional meta-transactions)
  *      - MiCA-compliant controls (pause, freeze accounts, role-based access)
- *      - Permit2 compatible (no changes needed - works out of the box)
+ *      - Permit2 compatible (works out of the box)
  *      - ERC-4337 Account Abstraction ready
  * 
- * Architecture Notes:
- * - OFT base provides cross-chain mint/burn via LayerZero messaging
- * - AccessControl provides granular role-based permissions
- * - Compliance hooks allow for regulatory enforcement without DeFi breakage
- * - Transfer hooks are minimal to preserve gas efficiency and composability
+ * To add cross-chain capabilities later:
+ *      - Deploy an OFTAdapter contract that references this token
+ *      - The adapter will lock/unlock tokens for cross-chain transfers
+ *      - See LayerZero OFTAdapter documentation
  */
-contract ModernUtilityOFT is 
-    OFT, 
-    AccessControl, 
-    Pausable, 
-    EIP712, 
-    Nonces,
+contract ModernUtilityToken is 
+    ERC20,
+    ERC20Burnable,
+    ERC20Pausable,
+    ERC20Permit,
+    AccessControl,
     IERC1363
 {
     // ============ Errors ============
     
     error AccountFrozen(address account);
     error InvalidSignature();
-    error ExpiredSignature(uint256 deadline);
-    error InvalidNonce();
-    error AuthorizationUsed(bytes32 nonce);
+    error AuthorizationAlreadyUsed(bytes32 nonce);
     error AuthorizationNotYetValid(uint256 validAfter);
     error AuthorizationExpired(uint256 validBefore);
     error CallerNotAuthorized();
@@ -59,7 +58,6 @@ contract ModernUtilityOFT is
     
     event AccountFreezeStatusChanged(address indexed account, bool frozen);
     event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce);
-    event ComplianceOfficerUpdated(address indexed oldOfficer, address indexed newOfficer);
     
     // ============ Roles ============
     
@@ -69,34 +67,26 @@ contract ModernUtilityOFT is
     /// @notice Role for freezing/unfreezing accounts (compliance)
     bytes32 public constant COMPLIANCE_ROLE = keccak256("COMPLIANCE_ROLE");
     
-    /// @notice Role for minting new tokens (if applicable)
+    /// @notice Role for minting new tokens
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
 
-    // ============ EIP-712 Type Hashes ============
+    // ============ EIP-712 Type Hashes (ERC-3009) ============
     
-    /// @dev ERC-2612 Permit typehash
-    bytes32 private constant PERMIT_TYPEHASH = keccak256(
-        "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"
-    );
-    
-    /// @dev ERC-3009 TransferWithAuthorization typehash
     bytes32 private constant TRANSFER_WITH_AUTHORIZATION_TYPEHASH = keccak256(
         "TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
     );
     
-    /// @dev ERC-3009 ReceiveWithAuthorization typehash
     bytes32 private constant RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak256(
         "ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
     );
     
-    /// @dev ERC-3009 CancelAuthorization typehash
     bytes32 private constant CANCEL_AUTHORIZATION_TYPEHASH = keccak256(
         "CancelAuthorization(address authorizer,bytes32 nonce)"
     );
 
     // ============ State Variables ============
     
-    /// @notice Mapping of frozen accounts (cannot send or receive tokens)
+    /// @notice Mapping of frozen accounts
     mapping(address => bool) private _frozenAccounts;
     
     /// @notice Mapping of used authorization nonces (ERC-3009)
@@ -105,31 +95,26 @@ contract ModernUtilityOFT is
     // ============ Constructor ============
     
     /**
-     * @notice Initialize the Modern Utility OFT
-     * @param _name Token name (also used for EIP-712 domain)
-     * @param _symbol Token symbol
-     * @param _lzEndpoint LayerZero V2 Endpoint address for this chain
-     * @param _owner Contract owner (receives all admin roles)
-     * @param _initialSupply Initial token supply to mint to owner (0 for no initial mint)
+     * @notice Initialize the Modern Utility Token
+     * @param _name Token name
+     * @param _symbol Token symbol  
+     * @param _owner Contract owner
+     * @param _initialSupply Initial supply (minted to owner)
      */
     constructor(
         string memory _name,
         string memory _symbol,
-        address _lzEndpoint,
         address _owner,
         uint256 _initialSupply
     ) 
-        OFT(_name, _symbol, _lzEndpoint, _owner) 
-        Ownable(_owner) 
-        EIP712(_name, "1")
+        ERC20(_name, _symbol) 
+        ERC20Permit(_name)
     {
-        // Setup roles
         _grantRole(DEFAULT_ADMIN_ROLE, _owner);
         _grantRole(PAUSER_ROLE, _owner);
         _grantRole(COMPLIANCE_ROLE, _owner);
         _grantRole(MINTER_ROLE, _owner);
         
-        // Mint initial supply if specified
         if (_initialSupply > 0) {
             _mint(_owner, _initialSupply);
         }
@@ -137,75 +122,16 @@ contract ModernUtilityOFT is
 
     // ============ ERC-165 Interface Detection ============
     
-    /**
-     * @notice Check if contract supports an interface
-     * @dev Combines OFT and ERC-1363 interface detection
-     */
     function supportsInterface(bytes4 interfaceId) 
         public 
         view 
         virtual 
-        override(OFT, AccessControl, IERC165) 
+        override(AccessControl, IERC165) 
         returns (bool) 
     {
         return 
             interfaceId == type(IERC1363).interfaceId ||
-            interfaceId == type(IERC20Permit).interfaceId ||
             super.supportsInterface(interfaceId);
-    }
-
-    // ============ ERC-2612 Permit Implementation ============
-    
-    /**
-     * @notice Approve via signature (ERC-2612)
-     * @dev Enables gasless approvals for Permit2 and direct integrations
-     * @param owner Token owner granting approval
-     * @param spender Address being approved
-     * @param value Amount to approve
-     * @param deadline Signature expiration timestamp
-     * @param v Signature component
-     * @param r Signature component
-     * @param s Signature component
-     */
-    function permit(
-        address owner,
-        address spender,
-        uint256 value,
-        uint256 deadline,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
-    ) public virtual {
-        if (block.timestamp > deadline) {
-            revert ExpiredSignature(deadline);
-        }
-        
-        bytes32 structHash = keccak256(
-            abi.encode(PERMIT_TYPEHASH, owner, spender, value, _useNonce(owner), deadline)
-        );
-        
-        bytes32 hash = _hashTypedDataV4(structHash);
-        address signer = ECDSA.recover(hash, v, r, s);
-        
-        if (signer != owner) {
-            revert InvalidSignature();
-        }
-        
-        _approve(owner, spender, value);
-    }
-    
-    /**
-     * @notice Get current nonce for an account (ERC-2612)
-     */
-    function nonces(address owner) public view virtual returns (uint256) {
-        return super.nonces(owner);
-    }
-    
-    /**
-     * @notice Get EIP-712 domain separator
-     */
-    function DOMAIN_SEPARATOR() external view virtual returns (bytes32) {
-        return _domainSeparatorV4();
     }
 
     // ============ ERC-3009 Transfer With Authorization ============
@@ -213,15 +139,6 @@ contract ModernUtilityOFT is
     /**
      * @notice Execute a transfer with authorization (ERC-3009)
      * @dev Enables meta-transactions for institutional use cases
-     * @param from Token sender who signed authorization
-     * @param to Token recipient
-     * @param value Amount to transfer
-     * @param validAfter Authorization valid after this timestamp
-     * @param validBefore Authorization expires at this timestamp
-     * @param nonce Unique nonce (can be random, not sequential)
-     * @param v Signature component
-     * @param r Signature component
-     * @param s Signature component
      */
     function transferWithAuthorization(
         address from,
@@ -250,7 +167,7 @@ contract ModernUtilityOFT is
     
     /**
      * @notice Receive tokens with authorization (ERC-3009)
-     * @dev Like transferWithAuthorization but can only be called by the recipient
+     * @dev Can only be called by the recipient
      */
     function receiveWithAuthorization(
         address from,
@@ -282,12 +199,7 @@ contract ModernUtilityOFT is
     }
     
     /**
-     * @notice Cancel an authorization before it's used (ERC-3009)
-     * @param authorizer The original signer
-     * @param nonce The nonce to cancel
-     * @param v Signature component
-     * @param r Signature component
-     * @param s Signature component
+     * @notice Cancel an authorization (ERC-3009)
      */
     function cancelAuthorization(
         address authorizer,
@@ -297,7 +209,7 @@ contract ModernUtilityOFT is
         bytes32 s
     ) external {
         if (_authorizationStates[authorizer][nonce]) {
-            revert AuthorizationUsed(nonce);
+            revert AuthorizationAlreadyUsed(nonce);
         }
         
         bytes32 structHash = keccak256(
@@ -309,7 +221,7 @@ contract ModernUtilityOFT is
     }
     
     /**
-     * @notice Check if an authorization nonce has been used
+     * @notice Check if authorization nonce has been used
      */
     function authorizationState(address authorizer, bytes32 nonce) 
         external 
@@ -319,18 +231,12 @@ contract ModernUtilityOFT is
         return _authorizationStates[authorizer][nonce];
     }
 
-    // ============ ERC-1363 Payable Token Implementation ============
+    // ============ ERC-1363 Payable Token ============
     
-    /**
-     * @notice Transfer tokens and call receiver (ERC-1363)
-     */
     function transferAndCall(address to, uint256 value) public virtual returns (bool) {
         return transferAndCall(to, value, "");
     }
     
-    /**
-     * @notice Transfer tokens and call receiver with data (ERC-1363)
-     */
     function transferAndCall(address to, uint256 value, bytes memory data) 
         public 
         virtual 
@@ -343,9 +249,6 @@ contract ModernUtilityOFT is
         return true;
     }
     
-    /**
-     * @notice Transfer tokens from another account and call receiver (ERC-1363)
-     */
     function transferFromAndCall(address from, address to, uint256 value) 
         public 
         virtual 
@@ -354,9 +257,6 @@ contract ModernUtilityOFT is
         return transferFromAndCall(from, to, value, "");
     }
     
-    /**
-     * @notice Transfer tokens from another account and call receiver with data (ERC-1363)
-     */
     function transferFromAndCall(
         address from, 
         address to, 
@@ -370,9 +270,6 @@ contract ModernUtilityOFT is
         return true;
     }
     
-    /**
-     * @notice Approve spender and call (ERC-1363)
-     */
     function approveAndCall(address spender, uint256 value) 
         public 
         virtual 
@@ -381,9 +278,6 @@ contract ModernUtilityOFT is
         return approveAndCall(spender, value, "");
     }
     
-    /**
-     * @notice Approve spender and call with data (ERC-1363)
-     */
     function approveAndCall(address spender, uint256 value, bytes memory data) 
         public 
         virtual 
@@ -396,53 +290,30 @@ contract ModernUtilityOFT is
         return true;
     }
 
-    // ============ Compliance Functions (MiCA Ready) ============
+    // ============ Compliance Functions ============
     
-    /**
-     * @notice Pause all token transfers
-     * @dev Callable by PAUSER_ROLE, required for MiCA compliance
-     */
     function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
     
-    /**
-     * @notice Unpause token transfers
-     */
     function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
     }
     
-    /**
-     * @notice Freeze an account (prevent sending/receiving)
-     * @dev Callable by COMPLIANCE_ROLE for sanctions/AML compliance
-     * @param account Address to freeze
-     */
     function freezeAccount(address account) external onlyRole(COMPLIANCE_ROLE) {
         _frozenAccounts[account] = true;
         emit AccountFreezeStatusChanged(account, true);
     }
     
-    /**
-     * @notice Unfreeze an account
-     * @param account Address to unfreeze
-     */
     function unfreezeAccount(address account) external onlyRole(COMPLIANCE_ROLE) {
         _frozenAccounts[account] = false;
         emit AccountFreezeStatusChanged(account, false);
     }
     
-    /**
-     * @notice Check if an account is frozen
-     */
     function isFrozen(address account) public view returns (bool) {
         return _frozenAccounts[account];
     }
     
-    /**
-     * @notice Batch freeze multiple accounts
-     * @dev Gas efficient for large compliance actions
-     */
     function batchFreezeAccounts(address[] calldata accounts) 
         external 
         onlyRole(COMPLIANCE_ROLE) 
@@ -453,9 +324,6 @@ contract ModernUtilityOFT is
         }
     }
     
-    /**
-     * @notice Batch unfreeze multiple accounts
-     */
     function batchUnfreezeAccounts(address[] calldata accounts) 
         external 
         onlyRole(COMPLIANCE_ROLE) 
@@ -466,53 +334,23 @@ contract ModernUtilityOFT is
         }
     }
 
-    // ============ Minting Functions ============
+    // ============ Minting ============
     
-    /**
-     * @notice Mint new tokens
-     * @dev Callable by MINTER_ROLE. For controlled supply expansion.
-     * @param to Recipient address
-     * @param amount Amount to mint
-     */
     function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
         _mint(to, amount);
     }
-    
-    /**
-     * @notice Burn tokens from caller's balance
-     * @dev Anyone can burn their own tokens
-     */
-    function burn(uint256 amount) external {
-        _burn(msg.sender, amount);
-    }
-    
-    /**
-     * @notice Burn tokens from another account (requires approval)
-     * @param account Account to burn from
-     * @param amount Amount to burn
-     */
-    function burnFrom(address account, uint256 amount) external {
-        _spendAllowance(account, msg.sender, amount);
-        _burn(account, amount);
-    }
 
-    // ============ Internal Overrides ============
+    // ============ Required Overrides ============
     
     /**
-     * @notice Override _update to add pausable and freezable checks
-     * @dev This is the central hook for all token movements
+     * @dev Override required by Solidity for multiple inheritance
      */
     function _update(address from, address to, uint256 value) 
         internal 
         virtual 
-        override 
+        override(ERC20, ERC20Pausable) 
     {
-        // Check paused state (allow minting/burning when paused for compliance)
-        if (from != address(0) && to != address(0)) {
-            _requireNotPaused();
-        }
-        
-        // Check frozen accounts
+        // Check frozen status
         if (from != address(0) && _frozenAccounts[from]) {
             revert AccountFrozen(from);
         }
@@ -523,7 +361,7 @@ contract ModernUtilityOFT is
         super._update(from, to, value);
     }
 
-    // ============ Internal Helper Functions ============
+    // ============ Internal Helpers ============
     
     function _requireValidAuthorization(
         address authorizer,
@@ -538,7 +376,7 @@ contract ModernUtilityOFT is
             revert AuthorizationExpired(validBefore);
         }
         if (_authorizationStates[authorizer][nonce]) {
-            revert AuthorizationUsed(nonce);
+            revert AuthorizationAlreadyUsed(nonce);
         }
     }
     

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.22;
+pragma solidity ^0.8.24;
 
 import { Test, console } from "forge-std/Test.sol";
 import { ModernUtilityToken } from "../src/ModernUtilityToken.sol";
@@ -161,7 +161,7 @@ contract ModernUtilityTokenTest is Test {
         
         // Second use fails
         vm.expectRevert(abi.encodeWithSelector(
-            ModernUtilityToken.AuthorizationUsed.selector,
+            ModernUtilityToken.AuthorizationAlreadyUsed.selector,
             nonce
         ));
         token.transferWithAuthorization(
