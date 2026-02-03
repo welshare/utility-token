@@ -9,9 +9,7 @@ import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
-import {IERC1363} from "@openzeppelin/contracts/interfaces/IERC1363.sol";
-import {IERC1363Receiver} from "@openzeppelin/contracts/interfaces/IERC1363Receiver.sol";
-import {IERC1363Spender} from "@openzeppelin/contracts/interfaces/IERC1363Spender.sol";
+import {ERC1363} from "@openzeppelin/contracts/token/ERC20/extensions/ERC1363.sol";
 
 /**
  * @title ModernUtilityToken
@@ -24,17 +22,13 @@ import {IERC1363Spender} from "@openzeppelin/contracts/interfaces/IERC1363Spende
  * Implements:
  *      - ERC-2612 Permit (gasless approvals via EIP-712 signatures)
  *      - ERC-1363 Payable Token (transferAndCall / approveAndCall)
- *      - ERC-3009 Transfer With Authorization (institutional meta-transactions)
+ *      - ERC-3009 Transfer With Authorization (institutional meta-transactions, also in USDC)
  *      - MiCA-compliant controls (pause, freeze accounts, role-based access)
  *      - Permit2 compatible (works out of the box)
  *      - ERC-4337 Account Abstraction ready
- *
- * To add cross-chain capabilities later:
- *      - Deploy an OFTAdapter contract that references this token
- *      - The adapter will lock/unlock tokens for cross-chain transfers
- *      - See LayerZero OFTAdapter documentation
  */
-contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit, AccessControl, IERC1363 {
+contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC1363, ERC20Permit, AccessControl {
+    
     // ============ Errors ============
 
     error AccountFrozen(address account);
@@ -43,9 +37,6 @@ contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit,
     error AuthorizationNotYetValid(uint256 validAfter);
     error AuthorizationExpired(uint256 validBefore);
     error CallerNotAuthorized();
-    error ERC1363TransferFailed(address receiver, uint256 value);
-    error ERC1363TransferFromFailed(address sender, address receiver, uint256 value);
-    error ERC1363ApproveFailed(address spender, uint256 value);
 
     // ============ Events ============
 
@@ -109,11 +100,12 @@ contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit,
 
     // ============ ERC-165 Interface Detection ============
 
-    function supportsInterface(bytes4 interfaceId) public view virtual override(AccessControl, IERC165) returns (bool) {
-        return interfaceId == type(IERC1363).interfaceId || super.supportsInterface(interfaceId);
+    function supportsInterface(bytes4 interfaceId) public view virtual override(AccessControl, ERC1363) returns (bool) {
+        return super.supportsInterface(interfaceId);
     }
 
     // ============ ERC-3009 Transfer With Authorization ============
+    // see https://docs.openzeppelin.com/defender/guide/meta-tx#3-erc-3009-transfer-with-authorization
 
     /**
      * @notice Execute a transfer with authorization (ERC-3009)
@@ -189,48 +181,6 @@ contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit,
      */
     function authorizationState(address authorizer, bytes32 nonce) external view returns (bool) {
         return _authorizationStates[authorizer][nonce];
-    }
-
-    // ============ ERC-1363 Payable Token ============
-
-    function transferAndCall(address to, uint256 value) public virtual returns (bool) {
-        return transferAndCall(to, value, "");
-    }
-
-    function transferAndCall(address to, uint256 value, bytes memory data) public virtual returns (bool) {
-        if (!transfer(to, value)) {
-            revert ERC1363TransferFailed(to, value);
-        }
-        _checkOnTransferReceived(msg.sender, to, value, data);
-        return true;
-    }
-
-    function transferFromAndCall(address from, address to, uint256 value) public virtual returns (bool) {
-        return transferFromAndCall(from, to, value, "");
-    }
-
-    function transferFromAndCall(address from, address to, uint256 value, bytes memory data)
-        public
-        virtual
-        returns (bool)
-    {
-        if (!transferFrom(from, to, value)) {
-            revert ERC1363TransferFromFailed(from, to, value);
-        }
-        _checkOnTransferReceived(from, to, value, data);
-        return true;
-    }
-
-    function approveAndCall(address spender, uint256 value) public virtual returns (bool) {
-        return approveAndCall(spender, value, "");
-    }
-
-    function approveAndCall(address spender, uint256 value, bytes memory data) public virtual returns (bool) {
-        if (!approve(spender, value)) {
-            revert ERC1363ApproveFailed(spender, value);
-        }
-        _checkOnApprovalReceived(spender, value, data);
-        return true;
     }
 
     // ============ Compliance Functions ============
@@ -322,29 +272,5 @@ contract ModernUtilityToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit,
     function _markAuthorizationAsUsed(address authorizer, bytes32 nonce) internal {
         _authorizationStates[authorizer][nonce] = true;
         emit AuthorizationUsed(authorizer, nonce);
-    }
-
-    function _checkOnTransferReceived(address from, address to, uint256 value, bytes memory data) private {
-        if (to.code.length > 0) {
-            try IERC1363Receiver(to).onTransferReceived(msg.sender, from, value, data) returns (bytes4 retval) {
-                if (retval != IERC1363Receiver.onTransferReceived.selector) {
-                    revert ERC1363TransferFailed(to, value);
-                }
-            } catch {
-                revert ERC1363TransferFailed(to, value);
-            }
-        }
-    }
-
-    function _checkOnApprovalReceived(address spender, uint256 value, bytes memory data) private {
-        if (spender.code.length > 0) {
-            try IERC1363Spender(spender).onApprovalReceived(msg.sender, value, data) returns (bytes4 retval) {
-                if (retval != IERC1363Spender.onApprovalReceived.selector) {
-                    revert ERC1363ApproveFailed(spender, value);
-                }
-            } catch {
-                revert ERC1363ApproveFailed(spender, value);
-            }
-        }
     }
 }
