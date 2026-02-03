@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity ^0.8.33;
 
 import {Test} from "forge-std/Test.sol";
 import {ModernUtilityToken} from "../src/ModernUtilityToken.sol";
@@ -70,7 +70,7 @@ contract ModernUtilityTokenTest is Test {
         assertEq(token.balanceOf(bob), amount);
     }
 
-    // ============ ERC-2612 Permit Tests ============
+    // ============ ERC-2612 e Tests ============
 
     function test_Permit() public {
         uint256 amount = 1000 * 10 ** 18;
